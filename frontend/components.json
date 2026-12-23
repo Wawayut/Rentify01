@@ -1,0 +1,7 @@
+{
+  "$schema": "https://shadcn-vue.com/schema.json",
+  "style": "reka-nova",
+  "typescript": true,
+  "tailwind": {"config": "", "css": "src/style.css", "baseColor": "green", "cssVariables": true, "prefix": ""},
+  "aliases": {"components": "@/components", "utils": "@/utils", "ui": "@/components/ui", "lib": "@/lib", "composables": "@/composables"}
+}

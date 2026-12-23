@@ -1,6 +1,6 @@
 import 'reflect-metadata'
 import 'dotenv/config'
-import { Body, Catch, ArgumentsHost, ExceptionFilter, Controller, Delete, Get, Module, Param, Patch, Post, Query, ValidationPipe, BadRequestException } from '@nestjs/common'
+import { Body, Catch, Inject, ArgumentsHost, ExceptionFilter, Controller, Delete, Get, Module, Param, Patch, Post, Query, ValidationPipe, BadRequestException } from '@nestjs/common'
 import { NestFactory } from '@nestjs/core'
 import { FastifyAdapter, NestFastifyApplication } from '@nestjs/platform-fastify'
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger'
@@ -20,13 +20,13 @@ async function parse(body: unknown, type: new (...args:any[]) => object) {
 }
 @Controller()
 class RentalController {
-  constructor(private rentals: RentalsService, private db: PrismaService) {}
+  constructor(@Inject(RentalsService) private rentals: RentalsService, @Inject(PrismaService) private db: PrismaService) {}
   @Get('dashboard/summary') summary(@Query('month') month?: string) { return this.rentals.summary(month) }
   @Get('reports/:type') async report(@Param('type') type:string,@Query('month') month?:string,@Query('property') property?:string,@Query('tenant') tenant?:string,@Query('unit') unit?:string) {
-    if (type === 'monthly-income') return this.rentals.summary(month)
+    if (type === 'monthly-income') return this.rentals.summary(month,{property,tenant,unit})
     if (type === 'occupancy' || type === 'vacant') {
       const rows = await this.rentals.list('units')
-      return rows.filter((x:any) => (!property || x.propertyId === property) && (!unit || x.id === unit) && (type !== 'vacant' || x.status === 'Vacant'))
+      return rows.filter((x:any) => (!property || x.propertyId === property) && (!unit || x.id === unit) && (!tenant || x.leases.some((l:any)=>l.tenantId===tenant && l.status==='ACTIVE')) && (type !== 'vacant' || x.status === 'Vacant'))
     }
     if (type === 'lease-expiration') return (await this.rentals.list('leases')).filter((x:any)=>
       x.status==='ACTIVE' && (!month || String(x.endDate).startsWith(month)) &&

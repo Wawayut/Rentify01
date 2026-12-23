@@ -21,21 +21,60 @@ const fields:Record<Resource,Field[]> = {
 const titles:Record<Resource,string> = {properties:'Properties',units:'Rental units',tenants:'Tenants',leases:'Leases',invoices:'Invoices',payments:'Payments'}
 const singular:Record<Resource,string> = {properties:'property',units:'rental unit',tenants:'tenant',leases:'lease',invoices:'invoice',payments:'payment'}
 const query = ref(''), filter = ref(''), modal = ref<'form'|'detail'|'archive'|null>(null), selected = ref<any>(null), form = ref<Record<string,any>>({}), error = ref(''), toast = ref(''), busy = ref(false), editing = ref(false)
+const sourceLoading = ref(false), sourceError = ref('')
 const batch = ref(false), batchMonth = ref(new Date().toISOString().slice(0,7)), batchDue = ref(new Date().toISOString().slice(0,10))
+const selectedInvoice = computed(()=>(store.records.invoices || []).find(x=>x.id===form.value.invoiceId))
 const records = computed(()=>store.records[props.resource] || [])
 const filtered = computed(()=>records.value.filter(x=>JSON.stringify(x).toLowerCase().includes(query.value.toLowerCase()) && (!filter.value || x.status === filter.value || x.method === filter.value)))
 const filterOptions = computed(()=>[...new Set(records.value.map(x=>x.status || x.method).filter(Boolean))] as string[])
 function label(r:Resource,x:any):string {
-  if(r==='properties') return x.name
+  if(r==='properties') return x.name+' · '+[x.city,x.province].filter(Boolean).join(', ')
   if(r==='units') return x.number+' · '+(x.property?.name || '')
   if(r==='tenants') return x.fullName
-  if(r==='leases') return (x.tenant?.fullName || '')+' · '+(x.unit?.number || '')
-  if(r==='invoices') return (x.lease?.tenant?.fullName || '')+' · '+String(x.billingMonth).slice(0,7)+' · '+money(x.balance)
+  if(r==='leases') return [x.tenant?.fullName,x.unit?.number,x.unit?.property?.name,money(x.monthlyRent)].filter(Boolean).join(' · ')
+  if(r==='invoices') return [x.lease?.tenant?.fullName,x.lease?.unit?.number,String(x.billingMonth).slice(0,7),'Balance '+money(x.balance)].filter(Boolean).join(' · ')
   return (x.invoice?.lease?.tenant?.fullName || '')+' · '+money(x.amount)
 }
 function options(r:Resource) {
-  return (store.records[r] || []).filter(x=>r==='units' ? x.status==='Vacant' && !x.archived : r==='tenants' ? x.status==='ACTIVE' : r==='leases' ? x.status==='ACTIVE' : r==='invoices' ? Number(x.balance)>0 : !x.archived)
+  return (store.records[r] || []).filter(x=>{
+    if(r==='units') return x.status==='Vacant' && !x.archived && !x.property?.archived
+    if(r==='tenants') return x.status==='ACTIVE'
+    if(r==='leases') {
+      const month=String(form.value.billingMonth || '').slice(0,7)
+      return x.status==='ACTIVE' && (!month || (String(x.startDate).slice(0,7)<=month && String(x.endDate).slice(0,7)>=month)) && !(store.records.invoices || []).some(i=>i.leaseId===x.id && String(i.billingMonth).startsWith(month))
+    }
+    if(r==='invoices') return Number(x.balance)>0
+    return !x.archived
+  })
 }
+async function loadSources() {
+  sourceLoading.value=true; sourceError.value=''
+  try {
+    const sources=fields[props.resource].filter(f=>f.source).map(f=>f.source!)
+    if(props.resource==='invoices') sources.push('invoices')
+    await Promise.all(sources.map(r=>store.load(r)))
+  }
+  catch(e) { sourceError.value=errorMessage(e) }
+  finally { sourceLoading.value=false }
+}
+function sourceHint(r:Resource) {
+  if(r==='properties') return 'Add a property under Properties first.'
+  if(r==='leases') return 'No unbilled active leases cover this month. Check lease dates or existing invoices.'
+  if(r==='invoices') return 'No invoices have an outstanding balance. Generate an invoice first.'
+  if(r==='units') return 'No vacant units are available.'
+  return 'No active tenants are available.'
+}
+watch(()=>form.value.invoiceId, id=>{
+  if(props.resource==='payments' && id) {
+    const invoice=(store.records.invoices || []).find(x=>x.id===id)
+    if(invoice) form.value.amount=Number(invoice.balance)
+  }
+})
+watch(()=>form.value.billingMonth, (month,old)=>{
+  if(props.resource!=='invoices' || editing.value || !month) return
+  if(!form.value.dueDate || String(form.value.dueDate).startsWith(String(old))) form.value.dueDate=month+'-20'
+  if(form.value.leaseId && !options('leases').some(x=>x.id===form.value.leaseId)) form.value.leaseId=''
+})
 async function openForm(row?:any) {
   selected.value=row || null; editing.value=!!row; error.value=''
   form.value = {}
@@ -45,8 +84,9 @@ async function openForm(row?:any) {
     if(Array.isArray(value)) value=value.join(', ')
     form.value[f.key]=value
   }
+  if(!row && props.resource==='invoices') form.value.dueDate=form.value.billingMonth+'-20'
   modal.value='form'
-  await Promise.all(fields[props.resource].filter(f=>f.source).map(f=>store.load(f.source!).catch(e=>{error.value=errorMessage(e)})))
+  await loadSources()
 }
 async function reload() {
   modal.value=null; query.value=''; filter.value=''; error.value=''; toast.value=''
@@ -134,15 +174,18 @@ async function generate() {
         <form v-if="modal==='form'" @submit.prevent="submit">
           <div class="form-grid"><label v-for="f in fields[resource]" :key="f.key" :class="{wide:f.type==='textarea'}">
             <span>{{ f.label }}</span>
-            <select v-if="f.source || f.options" v-model="form[f.key]" :required="!f.optional" :disabled="editing && resource==='leases'">
-              <option v-if="f.source" value="">Select {{ singular[f.source] }}</option>
+            <select v-if="f.source || f.options" v-model="form[f.key]" :required="!f.optional" :disabled="(!!f.source && sourceLoading) || (editing && resource==='leases') || (!!f.source && !!sourceError)">
+              <option v-if="f.source" value="">{{ sourceLoading?'Loading…':'Select '+singular[f.source] }}</option>
               <template v-if="f.source"><option v-for="o in options(f.source)" :key="o.id" :value="o.id">{{ label(f.source,o) }}</option></template>
               <template v-else><option v-for="o in f.options" :key="o" :value="o">{{ human(o) }}</option></template>
             </select>
-            <textarea v-else-if="f.type==='textarea'" v-model="form[f.key]" rows="3"/>
-            <input v-else v-model="form[f.key]" :type="f.type || 'text'" :required="!f.optional" :min="f.type==='number' ? (['securityDeposit','advancePayment'].includes(f.key)?0:0.01) : undefined" :step="f.type==='number'?0.01:undefined" :disabled="editing && resource==='leases' && ['startDate','endDate'].includes(f.key)"/>
+            <small v-if="f.key==='invoiceId' && selectedInvoice" class="field-hint">Outstanding balance · {{ money(selectedInvoice.balance) }} · Due {{ dateLabel(selectedInvoice.dueDate) }}</small>
+            <small v-if="f.source && !sourceLoading && !sourceError && !options(f.source).length" class="field-hint">{{ sourceHint(f.source) }}</small>
+            <textarea v-if="f.type==='textarea'" v-model="form[f.key]" rows="3"/>
+            <input v-else-if="!f.source && !f.options" v-model="form[f.key]" :type="f.type || 'text'" :required="!f.optional" :min="f.type==='number' ? (['securityDeposit','advancePayment'].includes(f.key)?0:0.01) : undefined" :step="f.type==='number'?0.01:undefined" :max="f.key==='amount' && selectedInvoice ? Number(selectedInvoice.balance) : undefined" :disabled="editing && resource==='leases' && ['startDate','endDate'].includes(f.key)"/>
           </label></div>
-          <div class="dialog-actions"><button type="button" class="secondary-button" @click="modal=null">Cancel</button><button class="primary-button" :disabled="busy">{{ busy?'Saving…':'Save record' }}</button></div>
+          <div v-if="sourceError" class="error-banner">{{ sourceError }} <button type="button" class="secondary-button" @click="loadSources">Retry</button></div>
+          <div class="dialog-actions"><button type="button" class="secondary-button" @click="modal=null">Cancel</button><button class="primary-button" :disabled="busy || sourceLoading || !!sourceError">{{ busy?'Saving…':'Save record' }}</button></div>
         </form>
         <template v-else-if="modal==='detail'">
           <div class="detail-print"><h3>{{ label(resource,selected) }}</h3>

@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common'
+import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common'
 import { Prisma } from '@prisma/client'
 import { PrismaService } from './prisma'
 import { invoiceState, monthStart } from './calculations'
@@ -17,7 +17,7 @@ const includes: Record<Resource,object> = {
 }
 @Injectable()
 export class RentalsService {
-  constructor(private db: PrismaService) {}
+  constructor(@Inject(PrismaService) private db: PrismaService) {}
   private delegate(r: Resource) { return (this.db as any)[model[r]] }
   private decorate(r: Resource, row: any): any {
     if (r === 'invoices') return { ...row, ...invoiceState(row.amountDue,row.payments,row.dueDate) }
@@ -143,11 +143,17 @@ export class RentalsService {
     for (const i of invoices.filter((x:any) => x.status !== 'Paid' && +new Date(x.dueDate) >= Date.now() && +new Date(x.dueDate) <= Date.now()+7*86400000)) await this.notify('due:'+i.id,'Rent due soon',i.lease.tenant.fullName)
     return this.db.notification.findMany({orderBy:{createdAt:'desc'}})
   }
-  async summary(month = new Date().toISOString().slice(0,7)) {
+  async summary(month = new Date().toISOString().slice(0,7), filters: {property?:string;tenant?:string;unit?:string} = {}) {
     const start = monthStart(month+'-01')
     if (Number.isNaN(+start)) throw new BadRequestException('Invalid month')
     const end = new Date(Date.UTC(start.getUTCFullYear(),start.getUTCMonth()+1,1))
-    const [properties,units,tenants,invoices,payments] = await Promise.all([this.list('properties'),this.list('units'),this.list('tenants'),this.list('invoices'),this.list('payments')])
+    const [allProperties,allUnits,allTenants,allInvoices,allPayments] = await Promise.all([this.list('properties'),this.list('units'),this.list('tenants'),this.list('invoices'),this.list('payments')])
+    const matches = (l:any) => (!filters.property || l?.unit?.propertyId===filters.property) && (!filters.tenant || l?.tenantId===filters.tenant) && (!filters.unit || l?.unitId===filters.unit)
+    const invoices = allInvoices.filter((i:any)=>matches(i.lease))
+    const payments = allPayments.filter((p:any)=>matches(p.invoice?.lease))
+    const units = allUnits.filter((u:any)=>(!filters.property || u.propertyId===filters.property) && (!filters.unit || u.id===filters.unit) && (!filters.tenant || u.leases.some((l:any)=>l.tenantId===filters.tenant)))
+    const properties = allProperties.filter((p:any)=>(!filters.property || p.id===filters.property) && (!filters.unit || p.units.some((u:any)=>u.id===filters.unit)) && (!filters.tenant || units.some((u:any)=>u.propertyId===p.id)))
+    const tenants = allTenants.filter((t:any)=>(!filters.tenant || t.id===filters.tenant) && ((!filters.property && !filters.unit) || units.some((u:any)=>u.leases.some((l:any)=>l.tenantId===t.id))))
     const current = invoices.filter((i:any) => +new Date(i.billingMonth) >= +start && +new Date(i.billingMonth) < +end)
     const sum = (a:any[],k:string) => a.reduce((s,x) => s.plus(x[k]),new Prisma.Decimal(0))
     const expected = sum(current,'amountDue'), outstanding = sum(current,'balance')

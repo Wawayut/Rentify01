@@ -81,6 +81,6 @@ async function bootstrap() {
   app.useGlobalFilters(new DatabaseErrorFilter())
   const doc = SwaggerModule.createDocument(app,new DocumentBuilder().setTitle('Rentify API').setVersion('1.0').build())
   SwaggerModule.setup('docs',app,doc)
-  await app.listen(Number(process.env.PORT || 3000),'127.0.0.1')
+  await app.listen(Number(process.env.PORT || 3000), '0.0.0.0')
 }
 void bootstrap()
